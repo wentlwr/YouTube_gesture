@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Keep the artwork inside the adaptive icon safe zone. -->
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.72" android:scaleY="0.72">
+        <path android:pathData="M46,32 Q42,30 42,35 V73 Q42,78 46,76 L77,57 Q82,54 77,51 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:startX="42" android:startY="32" android:endX="78" android:endY="76" android:type="linear">
+                    <item android:offset="0" android:color="#FF5260" />
+                    <item android:offset="1" android:color="#E32640" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M30,73 C19,57 22,38 34,27"
+            android:fillColor="@android:color/transparent" android:strokeColor="#F2F1F3"
+            android:strokeWidth="4" android:strokeLineCap="round" />
+        <path android:pathData="M25,27 L35,25 L34,35"
+            android:fillColor="@android:color/transparent" android:strokeColor="#F2F1F3"
+            android:strokeWidth="3.5" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    </group>
+</vector>

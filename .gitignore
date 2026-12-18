@@ -1,0 +1,19 @@
+# Gradle
+.gradle/
+**/build/
+
+# Local Android/IDE settings
+local.properties
+.idea/
+*.iml
+
+# Native build outputs
+.externalNativeBuild/
+.cxx/
+
+# OS/editor files
+.DS_Store
+
+# Generated packages
+*.apk
+*.aab

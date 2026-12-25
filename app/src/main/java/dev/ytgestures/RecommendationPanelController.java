@@ -1,108 +1,108 @@
 package dev.ytgestures;
 
 import android.app.Activity;
+import android.content.res.Resources;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import java.lang.ref.WeakReference;
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 
-/** Hides YouTube 21.35.442 recommendation surfaces while its fullscreen layout is active. */
+/** Match known surfaces after layout changes, never on the video draw path. */
 final class RecommendationPanelController {
+    private static final long MIN_INTERVAL_MS = 120;
     private final WeakReference<Activity> owner;
-    private final Map<View, Integer> hidden = new IdentityHashMap<>();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Set<View> hidden = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<View> matches = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<Integer, String> names = new HashMap<>();
-    private final Set<String> logged = new HashSet<>();
     private View root;
     private ViewTreeObserver observer;
-    private final ViewTreeObserver.OnPreDrawListener listener = () -> {
-        try { scan(); }
-        catch (RuntimeException error) {
-            Module.log(error);
-            stop();
-        }
-        return true;
-    };
+    private long nextScan;
+    private boolean queued, fullscreen;
+    private final Runnable scan = this::scanSafely;
+    private final ViewTreeObserver.OnGlobalLayoutListener listener = this::schedule;
 
     RecommendationPanelController(Activity activity) { owner = new WeakReference<>(activity); }
 
     void start() {
         Activity activity = owner.get();
-        if (activity == null) return;
-        stop();
-        // Settings changes follow the existing force-stop/restart contract.
-        if (!SettingsStore.isEnabled(activity, SettingsStore.KEY_HIDE_RECOMMENDATIONS)) return;
+        if (activity == null || root != null) return;
         root = activity.getWindow().getDecorView();
         observer = root.getViewTreeObserver();
-        observer.addOnPreDrawListener(listener);
-        Module.log("recommendation monitor active for YouTube 21.35.442-compatible resource IDs");
+        observer.addOnGlobalLayoutListener(listener);
+        schedule();
+    }
+
+    private void schedule() {
+        if (root == null || queued) return;
+        queued = true;
+        main.postAtTime(scan, Math.max(nextScan, SystemClock.uptimeMillis()));
     }
 
     void stop() {
-        if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(listener);
+        main.removeCallbacks(scan);
+        queued = false;
+        nextScan = 0;
+        if (root != null) {
+            // The floating observer is merged into a different observer on first attach.
+            ViewTreeObserver live = root.getViewTreeObserver();
+            if (observer != null && observer != live && observer.isAlive())
+                observer.removeOnGlobalLayoutListener(listener);
+            if (live.isAlive()) live.removeOnGlobalLayoutListener(listener);
+        }
         observer = null;
         root = null;
-        for (View view : new ArrayList<>(hidden.keySet())) restore(view);
+        matches.clear();
+        restoreUnmatched();
     }
 
-    private void scan() {
+    private void scanSafely() {
+        queued = false;
+        nextScan = SystemClock.uptimeMillis() + MIN_INTERVAL_MS;
         Activity activity = owner.get();
         if (activity == null || root == null) return;
-        if (activity.isInPictureInPictureMode() || activity.isInMultiWindowMode()
-                || !hasFullscreenMarker(root)) {
-            restoreAll();
-            return;
-        }
-        Map<View, Boolean> matches = new IdentityHashMap<>();
-        collect(root, matches);
-        for (View view : new ArrayList<>(hidden.keySet())) {
-            if (!matches.containsKey(view)) restore(view);
-        }
-        for (View view : matches.keySet()) {
-            if (view.getVisibility() == View.VISIBLE) {
-                if (!hidden.containsKey(view)) hidden.put(view, View.VISIBLE);
-                view.setVisibility(View.INVISIBLE);
-                String name = resourceName(view);
-                if (logged.add(name)) Module.log("hid fullscreen recommendation surface: " + name);
+        try {
+            fullscreen = false;
+            if (!activity.isInPictureInPictureMode() && !activity.isInMultiWindowMode()) collect(root);
+            if (!fullscreen) matches.clear();
+            restoreUnmatched();
+            for (View view : matches) {
+                if (view.getVisibility() == View.VISIBLE) {
+                    hidden.add(view);
+                    view.setVisibility(View.INVISIBLE);
+                }
             }
+        } catch (RuntimeException error) {
+            Module.log(error);
+            stop();
+        } finally {
+            matches.clear();
         }
     }
 
-    private boolean hasFullscreenMarker(View view) {
-        if (RecommendationPanelPolicy.isFullscreenMarkerName(resourceName(view))
-                && view.getVisibility() == View.VISIBLE && view.isShown()) return true;
+    // A single postorder walk finds the marker and panels, protecting any video ancestor.
+    private boolean collect(View view) {
+        String name = resourceName(view);
+        if (RecommendationPanelPolicy.isFullscreenMarkerName(name) && view.isShown()
+                && view.getAlpha() > 0) fullscreen = true;
+        boolean video = view instanceof SurfaceView || view instanceof TextureView;
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++)
-                if (hasFullscreenMarker(group.getChildAt(i))) return true;
+            for (int i = 0; i < group.getChildCount(); i++) video |= collect(group.getChildAt(i));
         }
-        return false;
-    }
-
-    private void collect(View view, Map<View, Boolean> matches) {
-        if (RecommendationPanelPolicy.isPanelName(resourceName(view)) && !containsVideo(view)) {
-            matches.put(view, true);
-            return;
-        }
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++) collect(group.getChildAt(i), matches);
-        }
-    }
-
-    private boolean containsVideo(View view) {
-        if (view instanceof android.view.SurfaceView || view instanceof android.view.TextureView) return true;
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int i = 0; i < group.getChildCount(); i++)
-                if (containsVideo(group.getChildAt(i))) return true;
-        }
-        return false;
+        if (!video && RecommendationPanelPolicy.isPanelName(name)) matches.add(view);
+        return video;
     }
 
     private String resourceName(View view) {
@@ -110,19 +110,20 @@ final class RecommendationPanelController {
         if (id == View.NO_ID) return "";
         String cached = names.get(id);
         if (cached != null) return cached;
-        String value;
-        try { value = view.getResources().getResourceEntryName(id); }
-        catch (android.content.res.Resources.NotFoundException ignored) { value = ""; }
-        names.put(id, value);
-        return value;
+        String name;
+        try { name = view.getResources().getResourceEntryName(id); }
+        catch (Resources.NotFoundException ignored) { name = ""; }
+        if (names.size() >= 2048) names.clear();
+        names.put(id, name);
+        return name;
     }
 
-    private void restore(View view) {
-        Integer visibility = hidden.remove(view);
-        if (visibility != null && view.getVisibility() == View.INVISIBLE) view.setVisibility(visibility);
-    }
-
-    private void restoreAll() {
-        for (View view : new ArrayList<>(hidden.keySet())) restore(view);
+    private void restoreUnmatched() {
+        for (Iterator<View> it = hidden.iterator(); it.hasNext();) {
+            View view = it.next();
+            if (matches.contains(view) && view.getVisibility() != View.GONE) continue;
+            it.remove();
+            if (view.getVisibility() == View.INVISIBLE) view.setVisibility(View.VISIBLE);
+        }
     }
 }

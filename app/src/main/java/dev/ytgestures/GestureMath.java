@@ -16,7 +16,7 @@ public final class GestureMath {
         return Math.max(min, Math.min(max, value));
     }
     public static long seek(long start, float dx, float width, long duration) {
-        if (duration <= 0 || width <= 0) return start;
+        if (start < 0 || duration <= 0 || width <= 0) return start;
         // A full-width swipe seeks up to 120 seconds, or the whole shorter clip.
         long delta = (long) (dx / width * Math.min(duration, 120_000L));
         return Math.max(0, Math.min(duration, start + delta));

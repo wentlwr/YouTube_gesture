@@ -3,7 +3,6 @@ package dev.ytgestures;
 final class RecommendationPanelPolicy {
     private RecommendationPanelPolicy() { }
 
-    // IDs confirmed in official YouTube 21.35.442 base.apk resources.
     static boolean isPanelName(String name) {
         if (name == null) return false;
         switch (name) {

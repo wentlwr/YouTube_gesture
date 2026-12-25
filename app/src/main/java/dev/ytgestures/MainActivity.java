@@ -8,36 +8,34 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
-import android.view.Window;
+import android.view.WindowInsetsController;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements SettingsApplication.Listener {
     private static final int BG = Color.rgb(246, 248, 252);
     private static final int INK = Color.rgb(25, 34, 52);
     private static final int MUTED = Color.rgb(103, 116, 139);
     private static final int BLUE = Color.rgb(68, 104, 245);
-    private TextView summary;
+    private final Map<String, Switch> toggles = new LinkedHashMap<>();
+    private TextView summary, badge;
+    private SettingsApplication settings;
+    private boolean rendering;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        styleSystemBars();
-        try {
-            grantUriPermission("com.google.android.youtube",
-                    android.net.Uri.parse("content://" + SettingsStore.AUTHORITY),
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (RuntimeException ignored) {
-            // YouTube may not be installed yet. Reopening this screen retries the grant.
-        }
+        settings = (SettingsApplication) getApplication();
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(BG);
         scroll.setClipToPadding(false);
         scroll.setPadding(dp(18), dp(12), dp(18), dp(24));
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
             scroll.setOnApplyWindowInsetsListener((view, insets) -> {
                 android.graphics.Insets bars = insets.getInsets(
                         android.view.WindowInsets.Type.systemBars()
@@ -73,7 +71,7 @@ public final class MainActivity extends Activity {
                 SettingsStore.KEY_SPEED, Color.rgb(171, 111, 218));
         addFeature(features, "▤", "全屏隐藏推荐", "仅在全屏视频中隐藏上滑展开的推荐视频",
                 SettingsStore.KEY_HIDE_RECOMMENDATIONS, Color.rgb(213, 112, 91));
-        addFeature(features, "Ⅱ", "双击暂停 / 继续", "全屏任意画面区域双击，替代原生双击快进快退",
+        addFeature(features, "Ⅱ", "双击暂停 / 继续", "双击全屏画面，替代原生双击快进快退",
                 SettingsStore.KEY_DOUBLE_TAP, Color.rgb(83, 151, 224));
         addFeature(features, "■", "离开视频停止播放", "关闭应用内小窗，禁止画中画和后台续播；退出全屏仍继续",
                 SettingsStore.KEY_STOP_ON_EXIT, Color.rgb(213, 112, 91));
@@ -83,8 +81,16 @@ public final class MainActivity extends Activity {
                 12, MUTED, false);
         footer.setGravity(Gravity.CENTER);
         page.addView(footer, margins(8, 0, 8, 0));
-        updateSummary();
         setContentView(scroll);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController bars = getWindow().getInsetsController();
+            if (bars != null) {
+                int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                if (android.os.Build.VERSION.SDK_INT >= 35)
+                    light |= WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                bars.setSystemBarsAppearance(light, light);
+            }
+        }
     }
 
     private View buildHeader() {
@@ -107,12 +113,12 @@ public final class MainActivity extends Activity {
         TextView title = label("YouTube 手势", 25, Color.WHITE, true);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         titleBox.addView(title);
-        TextView version = label("播放体验控制中心", 13, Color.rgb(193, 207, 232), false);
-        titleBox.addView(version, margins(0, 2, 0, 0));
+        TextView subtitle = label("播放体验控制中心", 13, Color.rgb(193, 207, 232), false);
+        titleBox.addView(subtitle, margins(0, 2, 0, 0));
         top.addView(titleBox, weight(1, 0, 13, 0, 0));
         header.addView(top);
 
-        TextView badge = label("LSPosed 模块  ·  请在管理器中确认启用", 12, Color.rgb(218, 228, 249), false);
+        badge = label(getString(R.string.disconnected), 12, Color.rgb(218, 228, 249), false);
         badge.setGravity(Gravity.CENTER);
         badge.setPadding(dp(12), dp(6), dp(12), dp(6));
         badge.setBackground(round(Color.argb(42, 255, 255, 255), 20));
@@ -165,37 +171,45 @@ public final class MainActivity extends Activity {
         Switch toggle = new Switch(this);
         toggle.setShowText(false);
         toggle.setContentDescription(title + "开关");
-        toggle.setChecked(SettingsStore.isEnabled(this, key));
+        toggles.put(key, toggle);
+        toggle.setEnabled(false);
         toggle.setThumbTintList(switchColors(Color.WHITE, Color.rgb(166, 177, 195)));
         toggle.setTrackTintList(switchColors(BLUE, Color.rgb(222, 227, 235)));
         toggle.setOnCheckedChangeListener((button, checked) -> {
-            SettingsStore.setEnabled(this, key, checked);
-            updateSummary();
+            if (!rendering) settings.change(key, checked);
         });
         toggle.setMinHeight(dp(48));
         card.addView(toggle, new LinearLayout.LayoutParams(-2, -2));
         parent.addView(card, margins(0, 0, 0, 10));
     }
 
-    private void updateSummary() {
-        if (summary == null) return;
-        int enabled = 0;
-        if (SettingsStore.isEnabled(this, SettingsStore.KEY_BRIGHTNESS)) enabled++;
-        if (SettingsStore.isEnabled(this, SettingsStore.KEY_VOLUME)) enabled++;
-        if (SettingsStore.isEnabled(this, SettingsStore.KEY_SEEK)) enabled++;
-        if (SettingsStore.isEnabled(this, SettingsStore.KEY_SPEED)) enabled++;
-        if (SettingsStore.isEnabled(this, SettingsStore.KEY_HIDE_RECOMMENDATIONS)) enabled++;
-        if (SettingsStore.isEnabled(this, SettingsStore.KEY_DOUBLE_TAP)) enabled++;
-        if (SettingsStore.isEnabled(this, SettingsStore.KEY_STOP_ON_EXIT)) enabled++;
-        summary.setText(enabled + " / 7 项功能已开启  ·  可随时调整");
+    @Override protected void onStart() {
+        super.onStart();
+        settings.subscribe(this);
     }
 
-    private void styleSystemBars() {
-        Window window = getWindow();
-        window.setStatusBarColor(BG);
-        window.setNavigationBarColor(BG);
-        window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+    @Override protected void onStop() {
+        settings.unsubscribe(this);
+        super.onStop();
+    }
+
+    @Override public void render(SettingsStore snapshot, int status) {
+        badge.setText(status);
+        badge.setOnClickListener(status == R.string.sync_error ? v -> settings.retry() : null);
+        badge.setClickable(status == R.string.sync_error);
+        summary.setText(snapshot == null ? getString(R.string.unavailable)
+                : getString(R.string.enabled_summary, snapshot.count(), toggles.size()));
+        rendering = true;
+        try {
+            for (Map.Entry<String, Switch> entry : toggles.entrySet()) {
+                Switch toggle = entry.getValue();
+                toggle.setEnabled(status == R.string.connected);
+                if (status != R.string.syncing)
+                    toggle.setChecked(snapshot != null && snapshot.enabled(entry.getKey()));
+            }
+        } finally {
+            rendering = false;
+        }
     }
 
     private LinearLayout column() {

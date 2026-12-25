@@ -1,68 +1,94 @@
 package dev.ytgestures;
 
 import android.app.Activity;
-import android.graphics.Rect;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
-import java.lang.ref.WeakReference;
 
-/** Leaves the first tap/native single-tap controls intact; owns the second pointer stream. */
+/** Buffer only the second DOWN. Replay it before passing a rejected tap back to the app. */
 final class DoubleTapController {
-    private final WeakReference<Activity> owner;
-    private boolean enabled, candidate, second, ownsStream;
+    private final int slop, doubleSlop;
+    private boolean candidate;
     private long lastUp, down;
     private float lastX, lastY, x, y;
+    private MotionEvent buffered;
 
     DoubleTapController(Activity activity) {
-        owner = new WeakReference<>(activity);
-        enabled = SettingsStore.isEnabled(activity, SettingsStore.KEY_DOUBLE_TAP);
+        ViewConfiguration config = ViewConfiguration.get(activity);
+        slop = config.getScaledTouchSlop();
+        doubleSlop = config.getScaledDoubleTapSlop();
     }
 
-    boolean touch(MotionEvent event) {
-        Activity activity = owner.get();
-        if (!enabled || activity == null) return false;
+    boolean begin(MotionEvent event) {
+        discard();
+        x = event.getX();
+        y = event.getY();
+        down = event.getEventTime();
+        candidate = true;
+        if (PlaybackInteractionPolicy.isDoubleTap(lastUp, down, x - lastX, y - lastY,
+                ViewConfiguration.getDoubleTapTimeout(), doubleSlop)) {
+            buffered = MotionEvent.obtain(event);
+        }
+        lastUp = 0;
+        return buffered != null;
+    }
+
+    boolean tracking() { return candidate; }
+
+    boolean pending() { return buffered != null; }
+
+    boolean touch(Activity activity, MotionEvent event) {
+        if (!candidate) return false;
         int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) {
-            candidate = second = ownsStream = false;
-            android.view.View root = activity.getWindow().getDecorView();
-            Rect area = new Rect();
-            boolean full = NativePlaybackHooks.isFullscreen(root);
-            if (activity.isInPictureInPictureMode() || !full
-                    || !root.getGlobalVisibleRect(area)
-                    || !area.contains((int) event.getRawX(), (int) event.getRawY())) {
-                lastUp = 0;
-                return false;
-            }
-            x = event.getRawX(); y = event.getRawY(); down = event.getEventTime();
-            candidate = true;
-            second = PlaybackInteractionPolicy.isDoubleTap(lastUp, down, x - lastX, y - lastY,
-                    ViewConfiguration.getDoubleTapTimeout(), ViewConfiguration.get(activity).getScaledDoubleTapSlop());
-            ownsStream = second;
-            if (second) lastUp = 0;
-        } else if (action == MotionEvent.ACTION_MOVE) {
-            float slop = ViewConfiguration.get(activity).getScaledTouchSlop();
-            if (Math.hypot(event.getRawX() - x, event.getRawY() - y) > slop) {
-                candidate = false;
-                lastUp = 0;
-            }
-        } else if (action == MotionEvent.ACTION_POINTER_DOWN || event.getPointerCount() > 1) {
-            candidate = false; lastUp = 0;
-        } else if (action == MotionEvent.ACTION_UP) {
-            boolean consumed = ownsStream;
-            if (candidate && event.getEventTime() - down < ViewConfiguration.getLongPressTimeout()) {
-                if (second) {
-                    if (!NativePlaybackHooks.toggle(activity)) PlaybackBridge.toggle(activity);
-                } else { lastUp = event.getEventTime(); lastX = x; lastY = y; }
-            } else lastUp = 0;
-            candidate = second = ownsStream = false;
-            return consumed;
-        } else if (action == MotionEvent.ACTION_CANCEL) {
-            boolean consumed = ownsStream;
+        if (action == MotionEvent.ACTION_CANCEL) {
+            boolean consumed = pending();
             reset();
             return consumed;
         }
-        return ownsStream;
+        if (event.getPointerCount() > 1 || action == MotionEvent.ACTION_POINTER_DOWN
+                || event.getEventTime() - down >= ViewConfiguration.getLongPressTimeout()
+                || Math.hypot(event.getX() - x, event.getY() - y) > slop) {
+            release(activity);
+            return false;
+        }
+        if (action != MotionEvent.ACTION_UP) return pending();
+        candidate = false;
+        if (!pending()) {
+            lastUp = event.getEventTime();
+            lastX = x;
+            lastY = y;
+            return false;
+        }
+        try {
+            if (NativePlaybackHooks.isFullscreen(activity.getWindow().getDecorView())
+                    && (NativePlaybackHooks.toggle(activity) || PlaybackBridge.toggle())) {
+                discard();
+                return true;
+            }
+        } catch (RuntimeException error) {
+            Module.log(error);
+        }
+        release(activity);
+        return false;
     }
 
-    void reset() { lastUp = 0; candidate = second = ownsStream = false; }
+    void release(Activity activity) {
+        candidate = false;
+        MotionEvent replay = buffered;
+        buffered = null;
+        if (replay != null) {
+            try { activity.dispatchTouchEvent(replay); }
+            finally { replay.recycle(); }
+        }
+    }
+
+    private void discard() {
+        if (buffered != null) buffered.recycle();
+        buffered = null;
+    }
+
+    void reset() {
+        lastUp = 0;
+        candidate = false;
+        discard();
+    }
 }

@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">YouTube 手势</string>
+    <string name="xposed_description">YouTube 播放手势、全屏推荐和离开播放控制</string>
+    <string name="enabled_summary">%1$d / %2$d 项功能已开启</string>
+    <string name="disconnected">请在 LSPosed 启用模块后重新打开设置</string>
+    <string name="connected">已连接 LSPosed · 设置已保存</string>
+    <string name="syncing">正在保存设置…</string>
+    <string name="sync_error">保存失败，点此重试</string>
+    <string name="unavailable">等待框架同步设置</string>
+</resources>

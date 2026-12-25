@@ -7,7 +7,4 @@ final class PlaybackInteractionPolicy {
         return previousUp > 0 && down >= previousUp && down - previousUp <= timeout
                 && dx * dx + dy * dy <= distance * distance;
     }
-    static boolean stopInBackground(boolean enabled, boolean changingConfiguration) {
-        return enabled && !changingConfiguration;
-    }
 }

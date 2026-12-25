@@ -17,3 +17,9 @@ local.properties
 # Generated packages
 *.apk
 *.aab
+
+# Signing credentials
+*.keystore
+*.jks
+*.p12
+keystore.properties

@@ -1,12 +1,14 @@
 package dev.ytgestures;
 
-import android.content.Context;
 import android.content.SharedPreferences;
-import android.net.Uri;
-import android.os.Bundle;
-import static dev.ytgestures.GestureMath.Mode;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
-/** Settings shared from the module UI to the scoped YouTube process. */
+/** Immutable process snapshot. No preference or Binder reads during touch handling. */
 final class SettingsStore {
     static final String PREFS = "gesture_settings";
     static final String KEY_BRIGHTNESS = "brightness_enabled";
@@ -16,34 +18,44 @@ final class SettingsStore {
     static final String KEY_HIDE_RECOMMENDATIONS = "hide_fullscreen_recommendations_enabled";
     static final String KEY_DOUBLE_TAP = "double_tap_play_pause_enabled";
     static final String KEY_STOP_ON_EXIT = "stop_on_exit_enabled";
-    static final String MODULE_PACKAGE = "dev.ytgestures";
-    static final String AUTHORITY = "dev.ytgestures.settings";
+    static final List<String> KEYS = Collections.unmodifiableList(Arrays.asList(
+            KEY_BRIGHTNESS, KEY_VOLUME, KEY_SEEK, KEY_SPEED, KEY_HIDE_RECOMMENDATIONS,
+            KEY_DOUBLE_TAP, KEY_STOP_ON_EXIT));
+    static final SettingsStore OFF = new SettingsStore(Collections.emptySet());
+    private final Set<String> enabled;
 
-    private SettingsStore() { }
+    private SettingsStore(Set<String> enabled) { this.enabled = enabled; }
 
-    static boolean isEnabled(Context context, String key) {
-        if (MODULE_PACKAGE.equals(context.getPackageName())) {
-            return preferences(context).getBoolean(key, true);
+    // Only the settings UI may seed a new group, preserving existing private preferences.
+    static SettingsStore initial(SharedPreferences local) {
+        return read(local.getAll(), true);
+    }
+
+    static SettingsStore remote(Map<String, ?> values) {
+        return values == null ? OFF : read(values, false);
+    }
+
+    private static SettingsStore read(Map<String, ?> values, boolean fresh) {
+        Set<String> on = new HashSet<>();
+        for (String key : KEYS) {
+            if (Boolean.TRUE.equals(values.get(key)) || (fresh && !values.containsKey(key))) on.add(key);
         }
-        try {
-            Bundle result = context.getContentResolver().call(
-                    Uri.parse("content://" + AUTHORITY), "get", key, null);
-            return result == null || result.getBoolean("enabled", true);
-        } catch (RuntimeException ignored) {
-            return true;
-        }
+        return new SettingsStore(on);
     }
 
-    static boolean isEnabled(Context context, Mode mode) {
-        String key = SettingsKeys.forMode(mode);
-        return key != null && isEnabled(context, key);
+    boolean enabled(String key) { return enabled.contains(key); }
+    int count() { return enabled.size(); }
+
+    SettingsStore with(String key, boolean on) {
+        if (!KEYS.contains(key)) throw new IllegalArgumentException("Unknown setting");
+        Set<String> next = new HashSet<>(enabled);
+        if (on) next.add(key); else next.remove(key);
+        return new SettingsStore(next);
     }
 
-    static void setEnabled(Context context, String key, boolean enabled) {
-        preferences(context).edit().putBoolean(key, enabled).apply();
-    }
-
-    private static SharedPreferences preferences(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    boolean save(SharedPreferences prefs) {
+        SharedPreferences.Editor editor = prefs.edit();
+        for (String key : KEYS) editor.putBoolean(key, enabled(key));
+        return editor.commit();
     }
 }

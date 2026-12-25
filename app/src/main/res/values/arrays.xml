@@ -1,3 +1,0 @@
-<resources>
-    <string-array name="xposed_scope"><item>com.google.android.youtube</item></string-array>
-</resources>

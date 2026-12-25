@@ -1,171 +1,211 @@
 package dev.ytgestures;
 
 import android.app.Activity;
-import android.app.Application;
-import android.view.MotionEvent;
 import android.view.View;
+import io.github.libxposed.api.XposedInterface;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
 
-/** Version-pinned entry points verified against official 21.35.442 dex. No delayed UI closing. */
+/** Optional player integration. Unrecognized signatures leave the original methods alone. */
 final class NativePlaybackHooks {
-    private static final String LAYOUT = "com.google.android.apps.youtube.app.watch.nextgenwatch.ui.NextGenWatchLayout";
+    private static final String LAYOUT =
+            "com.google.android.apps.youtube.app.watch.nextgenwatch.ui.NextGenWatchLayout";
     private static final List<WeakReference<Object>> overlays = new ArrayList<>();
     private static final List<WeakReference<View>> layouts = new ArrayList<>();
-    private static boolean stopOnExit, doubleTap, dismissing, blockedTransition;
+    private static boolean dismissing;
+    private static WeakReference<View> blocked = new WeakReference<>(null);
 
     private NativePlaybackHooks() { }
 
-    static void install(Application app) throws Exception {
-        String version = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName;
-        if (!"21.35.442".equals(version)) {
-            Module.log("native playback hooks skipped: unsupported YouTube " + version);
+    static void install(ClassLoader loader, Module module, boolean stop, boolean taps) {
+        Class<?> layout;
+        try {
+            layout = Class.forName(LAYOUT, false, loader).asSubclass(View.class);
+            XposedRef.field(layout, "a");
+            for (var constructor : layout.getDeclaredConstructors()) {
+                module.hookOnce(constructor, chain -> {
+                    Object result = chain.proceed();
+                    remember(layouts, (View) chain.getThisObject());
+                    return result;
+                });
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Module.log("Watch layout unavailable");
             return;
         }
-        stopOnExit = SettingsStore.isEnabled(app, SettingsStore.KEY_STOP_ON_EXIT);
-        doubleTap = SettingsStore.isEnabled(app, SettingsStore.KEY_DOUBLE_TAP);
-        ClassLoader loader = app.getClassLoader();
-        Class<?> layout = XposedHelpers.findClass(LAYOUT, loader);
-        Class<?> overlay = XposedHelpers.findClass("nzs", loader);
-        // Resolve all required signatures before registering any hook.
-        XposedHelpers.findMethodExact(overlay, "kB", MotionEvent.class, boolean.class);
-        XposedHelpers.findMethodExact(layout, "B", int.class);
-        XposedHelpers.findMethodExact(layout, "v", int.class);
-        Class<?> controller = XposedHelpers.findClass("qzx", loader);
-        XposedHelpers.findMethodExact(controller, "k", int.class, boolean.class);
-        Class<?> transition = XposedHelpers.findClass("qlr", loader);
-        XposedHelpers.findMethodExact(transition, "c", int.class, int.class, int.class, int.class);
-
-        XposedBridge.hookAllConstructors(layout, new XC_MethodHook() {
-            @Override protected void afterHookedMethod(MethodHookParam param) {
-                if (!param.hasThrowable()) layouts.add(new WeakReference<>((View) param.thisObject));
-            }
-        });
-        XposedBridge.hookAllConstructors(overlay, new XC_MethodHook() {
-            @Override protected void afterHookedMethod(MethodHookParam param) {
-                if (!param.hasThrowable()) overlays.add(new WeakReference<>(param.thisObject));
-            }
-        });
-        XposedHelpers.findAndHookMethod(overlay, "kB", MotionEvent.class, boolean.class, new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                View view = overlayView(param.thisObject);
-                if (!doubleTap || view == null || !isFullscreen(view.getRootView())) return;
-                if (toggleOverlay(param.thisObject)) {
-                    param.setResult(null);
-                    Module.log("native double tap replaced with play/pause");
-                }
-            }
-        });
-        XposedHelpers.findAndHookMethod(controller, "k", int.class, boolean.class, new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                int requested = (Integer) param.args[0];
-                if (!blocks(requested)) return;
-                stopPlayback();
-                param.args[0] = NativePlaybackPolicy.destination(true, requested);
-                param.args[1] = false;
-                Module.log("miniplayer request replaced with immediate dismissal");
-            }
-        });
-        XC_MethodHook layoutTransition = new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                if (!blocks((Integer) param.args[0])) return;
-                stopPlayback();
-                XposedHelpers.callMethod(param.thisObject, "A", 0);
-                param.setResult(null);
-            }
-        };
-        XposedHelpers.findAndHookMethod(layout, "B", int.class, layoutTransition);
-        XposedHelpers.findAndHookMethod(layout, "v", int.class, layoutTransition);
-        XposedHelpers.findAndHookMethod(transition, "c", int.class, int.class, int.class, int.class,
-                new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        // c(fromState, gestureType, destinationState, direction): before qlv creation.
-                        if (!blocks((Integer) param.args[2])) return;
-                        blockedTransition = true;
-                        View layoutView = (View) XposedHelpers.getObjectField(param.thisObject, "o");
-                        layoutView.post(() -> blockedTransition = false);
-                        stopPlayback();
-                        Object watchLayout = XposedHelpers.getObjectField(param.thisObject, "o");
-                        XposedHelpers.callMethod(watchLayout, "A", 0);
-                        param.setResult(2); // Native caller's "no transition" result; no animator installed.
-                        Module.log("miniplayer gesture blocked before animation creation");
-                    }
+        try {
+            Class<?> overlay = Class.forName("nzs", false, loader);
+            XposedRef.field(overlay, "t");
+            XposedRef.field(overlay, "ao");
+            // A missing tap state must not disable independent stop controls.
+            if (taps && !stop) XposedRef.field(overlay, "ae");
+            for (var constructor : overlay.getDeclaredConstructors()) {
+                module.hookOnce(constructor, chain -> {
+                    Object result = chain.proceed();
+                    remember(overlays, chain.getThisObject());
+                    return result;
                 });
-        XposedHelpers.findAndHookMethod(layout, "A", int.class, new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam param) {
-                if (!blocks((Integer) param.args[0])) return;
-                Object geometry = XposedHelpers.getObjectField(param.thisObject, "a");
-                Object state = XposedHelpers.getObjectField(geometry, "b");
-                int current = XposedHelpers.getIntField(state, "b");
-                if ((current == 0 || current == 4) && !blockedTransition) return;
-                stopPlayback();
-                param.args[0] = 0;
             }
-        });
-        Module.log("native playback hooks installed for 21.35.442");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Module.log("Player overlay unavailable");
+            // The layout can still identify fullscreen taps for the MediaSession fallback.
+            return;
+        }
+        if (!stop) return;
+        try {
+            Method set = XposedRef.method(layout, "A", void.class, int.class);
+            Method enter = XposedRef.method(layout, "B", void.class, int.class);
+            Method exit = XposedRef.method(layout, "v", void.class, int.class);
+            module.hookOnce(set, chain -> {
+                View view = (View) chain.getThisObject();
+                if (!blocks(chain, 0) || !view.isAttachedToWindow()) return chain.proceed();
+                int current = layoutState(view);
+                if ((current == 0 || current == 4) && blocked.get() != view) return chain.proceed();
+                if (blocked.get() != view && !stopPlayback(view.getRootView())) return chain.proceed();
+                return chain.proceed(new Object[]{0});
+            });
+            XposedInterface.Hooker redirect = chain -> {
+                View view = (View) chain.getThisObject();
+                if (!blocks(chain, 0) || !view.isAttachedToWindow()) return chain.proceed();
+                if (!stopPlayback(view.getRootView())) return chain.proceed();
+                set.invoke(view, 0);
+                return null;
+            };
+            module.hookOnce(enter, redirect);
+            module.hookOnce(exit, redirect);
+            installTransition(loader, module, layout, set);
+            installController(loader, module);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Module.log("Miniplayer layout controls unavailable");
+        }
     }
 
-    private static boolean blocks(int requested) {
-        return NativePlaybackPolicy.destination(stopOnExit, requested) != requested;
+    private static void installTransition(ClassLoader loader, Module module, Class<?> layout, Method set) {
+        try {
+            Class<?> transition = Class.forName("qlr", false, loader);
+            Field owner = XposedRef.field(transition, "o");
+            Method move = XposedRef.method(transition, "c", int.class,
+                    int.class, int.class, int.class, int.class);
+            module.hookOnce(move, chain -> {
+                if (!blocks(chain, 2)) return chain.proceed();
+                Object target = owner.get(chain.getThisObject());
+                if (!layout.isInstance(target)) return chain.proceed();
+                View view = (View) target;
+                if (!view.isAttachedToWindow()) return chain.proceed();
+                if (!stopPlayback(view.getRootView())) return chain.proceed();
+                WeakReference<View> token = new WeakReference<>(view);
+                blocked = token;
+                if (!view.post(() -> { if (blocked == token) token.clear(); })) token.clear();
+                set.invoke(view, 0);
+                return 2;
+            });
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Module.log("Miniplayer transition unavailable");
+        }
     }
 
-    static boolean isFullscreen(View root) {
-        for (WeakReference<View> ref : new ArrayList<>(layouts)) {
-            View layout = ref.get();
-            if (layout == null) { layouts.remove(ref); continue; }
-            if (layout.getRootView() != root || !layout.isShown()) continue;
-            Object geometry = XposedHelpers.getObjectField(layout, "a");
-            Object state = XposedHelpers.getObjectField(geometry, "b");
-            return NativePlaybackPolicy.isFullscreen(XposedHelpers.getIntField(state, "b"));
+    private static void installController(ClassLoader loader, Module module) {
+        try {
+            Class<?> controller = Class.forName("qzx", false, loader);
+            Method request = XposedRef.method(controller, "k", void.class, int.class, boolean.class);
+            module.hookOnce(request, chain -> {
+                if (!blocks(chain, 0)) return chain.proceed();
+                View root = onlyRoot();
+                if (!stopPlayback(root)) return chain.proceed();
+                return chain.proceed(new Object[]{0, false});
+            });
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Module.log("Miniplayer controller unavailable");
+        }
+    }
+
+    private static boolean blocks(XposedInterface.Chain chain, int index) {
+        int request = (Integer) chain.getArg(index);
+        return !dismissing && NativePlaybackPolicy.destination(true, request) != request;
+    }
+
+    private static synchronized <T> void remember(List<WeakReference<T>> list, T value) {
+        list.removeIf(ref -> ref.get() == null);
+        for (WeakReference<T> ref : list) if (ref.get() == value) return;
+        list.add(new WeakReference<>(value));
+    }
+
+    private static int layoutState(View view) throws ReflectiveOperationException {
+        Object state = XposedRef.get(XposedRef.get(view, "a"), "b");
+        return (Integer) XposedRef.get(state, "b");
+    }
+
+    static synchronized boolean isFullscreen(View root) {
+        for (WeakReference<View> ref : layouts) {
+            View view = ref.get();
+            if (view == null || view.getRootView() != root || !view.isShown()) continue;
+            try {
+                if (NativePlaybackPolicy.isFullscreen(layoutState(view))) return true;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) { }
         }
         return false;
+    }
+
+    // The controller itself exposes no reliable window. Never guess between two roots.
+    private static synchronized View onlyRoot() {
+        View root = null;
+        for (WeakReference<View> ref : layouts) {
+            View view = ref.get();
+            if (view == null || !view.isAttachedToWindow()) continue;
+            if (root != null && root != view.getRootView()) return null;
+            root = view.getRootView();
+        }
+        return root;
+    }
+
+    private static synchronized Object overlayFor(View root) {
+        for (int i = overlays.size() - 1; i >= 0; i--) {
+            Object overlay = overlays.get(i).get();
+            try {
+                Object owner = XposedRef.get(overlay, "t");
+                if (!(owner instanceof View)) continue;
+                View view = (View) owner;
+                if (view.getRootView() == root && view.isAttachedToWindow()) return overlay;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) { }
+        }
+        return null;
     }
 
     static boolean toggle(Activity activity) {
-        View root = activity.getWindow().getDecorView();
-        for (WeakReference<Object> ref : new ArrayList<>(overlays)) {
-            Object overlay = ref.get();
-            if (overlay == null) { overlays.remove(ref); continue; }
-            View view = overlayView(overlay);
-            if (view != null && view.getRootView() == root && view.isAttachedToWindow()
-                    && toggleOverlay(overlay)) return true;
+        try {
+            Object overlay = overlayFor(activity.getWindow().getDecorView());
+            Object state = XposedRef.get(XposedRef.get(overlay, "ae"), "a");
+            if (!(state instanceof Enum<?>)) return false;
+            int action = NativePlaybackPolicy.toggleAction(((Enum<?>) state).name());
+            Object controls = XposedRef.get(overlay, "ao");
+            if (action == 0 || !Boolean.TRUE.equals(XposedRef.get(controls, "c"))) return false;
+            XposedRef.command(controls, action < 0 ? "a" : "b").invoke(controls);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Module.log(error);
+            return false;
         }
-        return false;
     }
 
-    private static View overlayView(Object overlay) {
-        return (View) XposedHelpers.getObjectField(overlay, "t");
-    }
-
-    private static boolean toggleOverlay(Object overlay) {
-        Object state = XposedHelpers.getObjectField(XposedHelpers.getObjectField(overlay, "ae"), "a");
-        int action = NativePlaybackPolicy.toggleAction(((Enum<?>) state).name());
-        Object controls = XposedHelpers.getObjectField(overlay, "ao");
-        if (action == 0 || controls == null || !XposedHelpers.getBooleanField(controls, "c")) return false;
-        // Same aqla.a()/b() used by the center play/pause button (ntt case 18).
-        XposedHelpers.callMethod(controls, action < 0 ? "a" : "b");
-        return true;
-    }
-
-    private static void stopPlayback() {
-        if (dismissing) return;
+    // Redirect a transition only after both player commands succeeded in this window.
+    static boolean stopPlayback(View root) {
+        if (root == null || dismissing) return false;
         dismissing = true;
         try {
-            for (WeakReference<Object> ref : new ArrayList<>(overlays)) {
-                Object overlay = ref.get();
-                if (overlay == null) { overlays.remove(ref); continue; }
-                View view = overlayView(overlay);
-                if (view == null || !view.isAttachedToWindow()) continue;
-                Object controls = XposedHelpers.getObjectField(overlay, "ao");
-                if (controls == null) continue;
-                Object player = XposedHelpers.getObjectField(controls, "a");
-                XposedHelpers.callMethod(player, "c"); // PLAYER_CONTROL_PAUSE
-                XposedHelpers.callMethod(player, "b"); // PLAYER_CONTROL_DISMISS
-            }
-        } finally { dismissing = false; }
+            Object player = XposedRef.get(XposedRef.get(overlayFor(root), "ao"), "a");
+            if (player == null) return false;
+            Method pause = XposedRef.command(player, "c");
+            Method dismiss = XposedRef.command(player, "b");
+            pause.invoke(player);
+            dismiss.invoke(player);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Module.log(error);
+            return false;
+        }
+        finally { dismissing = false; }
     }
 }

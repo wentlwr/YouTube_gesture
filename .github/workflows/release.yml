@@ -32,8 +32,11 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
+      - name: Check Android SDK packages
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37.1/android.jar" || ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;36.0.0"
+          fi
       - name: Test, lint and assemble Release
         run: |
           ./gradlew --no-daemon -PreleaseBuildNumber="$GITHUB_RUN_NUMBER" \
@@ -62,8 +65,10 @@ jobs:
           merge-multiple: true
       - name: Check release package
         run: |
-          sdkmanager "build-tools;36.0.0"
           tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
           badging=$("$tools/aapt2" dump badging app-release-unsigned.apk)
           grep -Fq "package: name='dev.ytgestures' " <<< "$badging"
           if grep -q '^application-debuggable' <<< "$badging"; then

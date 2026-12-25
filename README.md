@@ -39,7 +39,7 @@ sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
 
 本地有多个远端时，使用 `git push origin main` 推送到 GitHub。仅推送到 Gitee、其他分支或标签不会触发发布。
 
-- 模块编号由工作流运行序号自动递增。首次运行生成 `V0.2.3`（`versionCode 5`），失败的运行可能使编号跳号。每个标签都指向触发构建的提交。
+- 模块编号由工作流运行序号自动递增。例如，第 2 次运行对应 `V0.2.4`（`versionCode 6`）。失败的运行可能使编号跳号。每个标签都指向触发构建的提交。
 - 失败后可在 Actions 里选择 **Re-run all jobs**。重跑沿用原编号，已发布的同一提交不会被覆盖。
 - 仓库的 Actions Secrets 保存 `YTGESTURES_KEYSTORE_BASE64`（PKCS12 密钥库的 Base64 内容）和 `YTGESTURES_KEYSTORE_PASSWORD`（密钥库与私钥共用的密码）。别名为 `ytgestures`。工作流固定校验发布证书的 SHA-256 指纹。请妥善备份密钥库和密码，避免更换签名导致用户无法覆盖升级。
 

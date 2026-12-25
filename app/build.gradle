@@ -5,6 +5,8 @@ def releaseKeyAlias = System.getenv('YTGESTURES_KEY_ALIAS')
 def releaseKeystorePassword = System.getenv('YTGESTURES_KEYSTORE_PASSWORD')
 def releaseKeyPassword = System.getenv('YTGESTURES_KEY_PASSWORD')
 def releaseSigningReady = releaseKeystorePath && releaseKeyAlias && releaseKeystorePassword && releaseKeyPassword
+// Keep the last manual release as the baseline. A rerun keeps its original run number.
+def releaseBuild = providers.gradleProperty('releaseBuildNumber').getOrElse('0').toInteger()
 
 android {
     namespace = 'dev.ytgestures'
@@ -14,8 +16,8 @@ android {
         applicationId = 'dev.ytgestures'
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = '0.2.2'
+        versionCode = 4 + releaseBuild
+        versionName = "0.2.${2 + releaseBuild}"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -14,7 +14,7 @@
 
 ## 安装和设置
 
-1. 安装已签名的模块 APK。如果 Android 提示签名冲突，请优先使用与已安装模块相同的签名。卸载旧模块再安装会清除本地设置。
+1. 从 [GitHub Releases](https://github.com/wentlwr/YouTube_gesture/releases/latest) 下载并安装 `YTGestures-*.apk`。从旧调试签名迁移时，请先记下开关设置，卸载旧模块后再安装。之后使用相同发布签名的新包即可覆盖升级。
 2. 在支持现代 libxposed 和远程偏好设置的 LSPosed 中启用 **YouTube 手势**，作用域只勾选官方 YouTube。
 3. 打开 **YouTube 手势**，等待顶部显示“已连接 LSPosed · 设置已保存”，按需调整七个开关。若保存失败，点提示重试。
 4. 强行停止 YouTube，再重新打开。每次更改设置后都需要这一步。
@@ -33,7 +33,17 @@ sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
 
 本地测试包位于 `app/build/outputs/apk/debug/app-debug.apk`。单元测试使用 Robolectric 和模拟媒体会话，首次运行需要下载测试依赖。
 
-## 发布签名
+## GitHub 自动发布
+
+每次推送到 GitHub 的 `main` 分支（包括合并 PR），[Android Release](https://github.com/wentlwr/YouTube_gesture/actions/workflows/release.yml) 都会为这次推送的最后一个提交运行 Release 单元测试、Lint 和编译。通过后，独立的签名任务会检查包名、签名证书和 APK 对齐，再发布 APK 与对应的 `.sha256` 校验文件。无需手动打标签。
+
+本地有多个远端时，使用 `git push origin main` 推送到 GitHub。仅推送到 Gitee、其他分支或标签不会触发发布。
+
+- 模块编号由工作流运行序号自动递增。首次运行生成 `V0.2.3`（`versionCode 5`），失败的运行可能使编号跳号。每个标签都指向触发构建的提交。
+- 失败后可在 Actions 里选择 **Re-run all jobs**。重跑沿用原编号，已发布的同一提交不会被覆盖。
+- 仓库的 Actions Secrets 保存 `YTGESTURES_KEYSTORE_BASE64`（PKCS12 密钥库的 Base64 内容）和 `YTGESTURES_KEYSTORE_PASSWORD`（密钥库与私钥共用的密码）。别名为 `ytgestures`。工作流固定校验发布证书的 SHA-256 指纹。请妥善备份密钥库和密码，避免更换签名导致用户无法覆盖升级。
+
+## 本地发布签名
 
 通过本机环境变量或 CI 密钥管理配置以下四项。请将密钥库保存在仓库外。
 
